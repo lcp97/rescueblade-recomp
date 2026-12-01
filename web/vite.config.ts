@@ -7,6 +7,7 @@ const MIME: Record<string, string> = {
   '.png': 'image/png',
   '.webp': 'image/webp',
   '.wav': 'audio/wav',
+  '.opus': 'audio/ogg',
   '.txt': 'text/plain; charset=utf-8',
   '.pfr': 'application/octet-stream',
 };

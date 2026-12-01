@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { GameManifest } from '../../assets/AssetLoader.ts';
 import { SoundEngine, type AudioContextLike } from '../SoundEngine.ts';
 
 function makeMockAudioContext() {
@@ -85,5 +86,78 @@ describe('SoundEngine', () => {
     snd.play(1);
     expect(snd.soundBusy(1)).toBe(true);
     expect(mock.started[1].offset).toBeCloseTo(1.25, 5);
+  });
+});
+
+describe('SoundEngine.loadGameSounds', () => {
+  const manifest = {
+    members: [
+      { castLib: 5, member: 1, type: 6, name: 'Drown', file: 'sounds/5_001__Drown.wav' },
+      { castLib: 5, member: 2, type: 6, name: 'copterengine', file: 'sounds/5_002__copter.wav', sound: { loop: true } },
+    ],
+  } as unknown as GameManifest;
+
+  function stubFetch(available: (url: string) => boolean) {
+    const requested: string[] = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = (async (url: string) => {
+      requested.push(url);
+      const ok = available(url);
+      return { ok, status: ok ? 200 : 404, arrayBuffer: async () => new TextEncoder().encode(url).buffer } as Response;
+    }) as typeof fetch;
+    return { requested, restore: () => (globalThis.fetch = original) };
+  }
+
+  function contextDecoding(canDecode: (url: string) => boolean) {
+    const mock = makeMockAudioContext();
+    mock.ctx.decodeAudioData = async (ab: ArrayBuffer) => {
+      const url = new TextDecoder().decode(ab);
+      if (!canDecode(url)) throw new DOMException('Unable to decode audio data', 'EncodingError');
+      return { duration: 1, url } as unknown as AudioBuffer;
+    };
+    return mock;
+  }
+
+  it('loads the Opus copy of each sound and reports progress', async () => {
+    const net = stubFetch(() => true);
+    try {
+      const snd = new SoundEngine(() => contextDecoding(() => true).ctx);
+      const progress: string[] = [];
+      await snd.loadGameSounds('rescueblade', manifest, (d, t) => progress.push(`${d}/${t}`));
+      expect(net.requested.every((u) => u.endsWith('.opus'))).toBe(true);
+      expect(net.requested).toHaveLength(2);
+      expect(progress).toEqual(['0/2', '1/2', '2/2']);
+      expect(snd.soundBusy(1)).toBe(false);
+      snd.puppetSound(1, 2);
+      expect(snd.getChannelMember(1)).toBe(2);
+    } finally {
+      net.restore();
+    }
+  });
+
+  it('falls back to WAV when the browser cannot decode Opus', async () => {
+    const net = stubFetch(() => true);
+    try {
+      const snd = new SoundEngine(() => contextDecoding((u) => u.endsWith('.wav')).ctx);
+      await snd.loadGameSounds('rescueblade', manifest);
+      expect(net.requested.filter((u) => u.endsWith('.wav'))).toHaveLength(2);
+      snd.puppetSound(1, 1);
+      expect(snd.getChannelMember(1)).toBe(1);
+    } finally {
+      net.restore();
+    }
+  });
+
+  it('keeps the sounds of a game cached when switching back', async () => {
+    const net = stubFetch(() => true);
+    try {
+      const snd = new SoundEngine(() => contextDecoding(() => true).ctx);
+      await snd.loadGameSounds('rescueblade', manifest);
+      await snd.loadGameSounds('bermuda', manifest);
+      await snd.loadGameSounds('rescueblade', manifest);
+      expect(net.requested).toHaveLength(4);
+    } finally {
+      net.restore();
+    }
   });
 });

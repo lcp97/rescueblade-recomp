@@ -136,7 +136,11 @@ interface HdIndexEntry {
  * Loads the upscaled bitmap set (see scripts/upscale_hd_assets.py). Resolves once every
  * HD texture is ready; a missing index or file leaves that member on its original bitmap.
  */
-export function loadHdBitmaps(bundle: LoadedGameBundle, renderer: WebGL2StageRenderer): Promise<void> {
+export function loadHdBitmaps(
+  bundle: LoadedGameBundle,
+  renderer: WebGL2StageRenderer,
+  onProgress?: ProgressCallback
+): Promise<void> {
   if (bundle.hdBitmapsLoading) return bundle.hdBitmapsLoading;
   const base = `${import.meta.env.BASE_URL}assets/${bundle.gameId}`;
   const out = new Map<string, TextureEntry>();
@@ -145,6 +149,7 @@ export function loadHdBitmaps(bundle: LoadedGameBundle, renderer: WebGL2StageRen
     if (!res.ok) return;
     const index = (await res.json()) as Record<string, HdIndexEntry>;
     const tasks: Promise<void>[] = [];
+    let done = 0;
     for (const m of bundle.manifest.members) {
       const hd = m.type === 1 && m.file && m.bitmap ? index[m.file] : undefined;
       if (!hd || !m.bitmap) continue;
@@ -162,12 +167,24 @@ export function loadHdBitmaps(bundle: LoadedGameBundle, renderer: WebGL2StageRen
             );
           })
           .catch(() => undefined)
+          .finally(() => onProgress?.(++done, tasks.length))
       );
     }
+    onProgress?.(0, tasks.length);
     await Promise.all(tasks);
     bundle.hdBitmapTexturesByKey = out;
   })();
   return bundle.hdBitmapsLoading;
+}
+
+/** Reports how many of a batch of files have finished loading. */
+export type ProgressCallback = (done: number, total: number) => void;
+
+export interface LoadGameAssetsOptions {
+  /** Called as soon as the manifest is parsed, before any bitmap is fetched. */
+  onManifest?: (manifest: GameManifest) => void;
+  /** Bitmaps loaded so far. */
+  onProgress?: ProgressCallback;
 }
 
 export function memberKey(castLib: number, member: number): string {
@@ -200,7 +217,8 @@ function parseMapText(text: string): { tileIds: number[]; tileHeights: number[];
 export async function loadGameAssets(
   gameId: GameId,
   renderer: WebGL2StageRenderer,
-  hdHud = true
+  hdHud = true,
+  options: LoadGameAssetsOptions = {}
 ): Promise<LoadedGameBundle> {
   const base = `${import.meta.env.BASE_URL}assets/${gameId}`;
   const [manifestRes, scoreRes] = await Promise.all([
@@ -211,6 +229,7 @@ export async function loadGameAssets(
     throw new Error(`Failed to fetch manifest/score for ${gameId}`);
   }
   const manifest = (await manifestRes.json()) as GameManifest;
+  options.onManifest?.(manifest);
   const score = (await scoreRes.json()) as ScoreFrameEntry[];
 
   const membersByKey = new Map<string, CastMemberEntry>();
@@ -218,6 +237,7 @@ export async function loadGameAssets(
   const mapsByLevel = new Map<number, { tileIds: number[]; tileHeights: number[]; sceneryIds: number[] }>();
 
   const imageTasks: Promise<void>[] = [];
+  let imagesDone = 0;
 
   for (const m of manifest.members) {
     const key = memberKey(m.castLib, m.member);
@@ -235,6 +255,7 @@ export async function loadGameAssets(
             bmp.hasAlpha
           );
           texturesByKey.set(key, tex);
+          options.onProgress?.(++imagesDone, imageTasks.length);
         })
       );
     } else if (m.type === 15 && m.castLib === 6 && m.xtra?.text) {
@@ -242,6 +263,7 @@ export async function loadGameAssets(
     }
   }
 
+  options.onProgress?.(0, imageTasks.length);
   await Promise.all(imageTasks);
 
   const originalTexturesByKey = new Map(texturesByKey);

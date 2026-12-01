@@ -5,6 +5,7 @@ import {
   loadGameAssets,
   loadHdBitmaps,
   type GameId,
+  type GameManifest,
   type LoadedGameBundle,
 } from './engine/assets/AssetLoader.ts';
 import { SoundEngine } from './engine/audio/SoundEngine.ts';
@@ -14,6 +15,7 @@ import { MovieRuntime } from './engine/runtime/MovieRuntime.ts';
 import { createBehaviorRegistry } from './games/registry.ts';
 import { downloadSave, pickAndImportSave } from './engine/runtime/SaveData.ts';
 import { gameUrl } from './ui/LaunchScreen.ts';
+import { LoadingBar, LoadProgress } from './ui/LoadingBar.ts';
 import { TouchControls, wantsTouchControls } from './ui/TouchControls.ts';
 
 export class GameShell {
@@ -40,6 +42,7 @@ export class GameShell {
   private readonly axisEls: Record<'moveX' | 'moveY' | 'throttle', { val: HTMLElement; fill: HTMLElement }>;
   private readonly stageWrap: HTMLElement;
   private readonly touchControls: TouchControls | null = null;
+  private readonly loadingBar: LoadingBar;
   private lastDevice = '';
 
   constructor(root: HTMLElement, private readonly input: InputManager, initialGame: GameId = 'rescueblade') {
@@ -121,6 +124,7 @@ export class GameShell {
     }
 
     this.stageWrap = root.querySelector<HTMLElement>('.stage-wrap')!;
+    this.loadingBar = new LoadingBar(root.querySelector<HTMLElement>('.stage-box')!);
     if (wantsTouchControls()) {
       document.body.classList.add('touch-mode');
       this.touchControls = new TouchControls({
@@ -248,19 +252,41 @@ export class GameShell {
     this.sound.stopAll();
     this.statusEl.textContent = `Carico ${gameId}...`;
 
+    // Bitmaps, HD bitmaps and sounds download side by side. Weights follow their sizes
+    // (about 4 MB of bitmaps, 5-7 MB of HD bitmaps, 1 MB of Opus sounds).
+    const progress = new LoadProgress();
     let bundle = this.bundles.get(gameId);
-    if (!bundle) {
+    const needHd = this.hdGraphics && !bundle?.hdBitmapTexturesByKey;
+    if (!bundle) progress.add('bitmaps', 4);
+    if (needHd) progress.add('hd', 6);
+    progress.add('sounds', 1);
+    const report = (part: string) => (done: number, total: number) => {
+      progress.update(part, done, total);
+      if (this.activeGame === gameId) this.loadingBar.set(progress.fraction);
+    };
+    this.loadingBar.show(gameId === 'bermuda' ? 'Bermuda Triangle' : 'RescueBlade');
+
+    let soundsLoading: Promise<void> | null = null;
+    const startSounds = (manifest: GameManifest) => {
+      soundsLoading ??= this.sound.loadGameSounds(gameId, manifest, report('sounds'));
+    };
+    if (bundle) startSounds(bundle.manifest);
+    else {
       await loadTextFonts();
-      bundle = await loadGameAssets(gameId, this.renderer, this.hdHud);
+      bundle = await loadGameAssets(gameId, this.renderer, this.hdHud, {
+        onManifest: startSounds,
+        onProgress: report('bitmaps'),
+      });
       this.bundles.set(gameId, bundle);
+      startSounds(bundle.manifest);
     }
     if (this.hdGraphics) {
-      this.statusEl.textContent = 'Carico la grafica HD...';
-      await loadHdBitmaps(bundle, this.renderer);
+      await loadHdBitmaps(bundle, this.renderer, report('hd'));
     }
     applyTextureModes(bundle, this.textureModes());
-    await this.sound.loadGameSounds(gameId, bundle.manifest);
+    await soundsLoading;
     if (this.activeGame !== gameId) return;
+    this.loadingBar.hide();
 
     const registry = createBehaviorRegistry(gameId);
     this.runtime = new MovieRuntime(bundle, this.input, this.sound, this.textCache, registry);
