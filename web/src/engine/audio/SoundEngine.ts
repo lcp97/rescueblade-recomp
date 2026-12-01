@@ -34,7 +34,9 @@ export class SoundEngine {
   private ctx: AudioContextLike | null = null;
   private masterGain: GainNode | null = null;
   private readonly channels = new Map<number, ChannelState>();
-  private readonly buffers = new Map<number, SoundAsset>();
+  private buffers = new Map<number, SoundAsset>();
+  private readonly soundsByGame = new Map<GameId, Map<number, SoundAsset>>();
+  private opusUsable = canPlayOpus();
   private readonly createCtx: () => AudioContextLike;
   private masterVolume = 0.8;
   private muted = false;
@@ -98,35 +100,57 @@ export class SoundEngine {
     this.buffers.set(member, { member, name, buffer, loop });
   }
 
-  public async loadGameSounds(gameId: GameId, manifest: GameManifest): Promise<void> {
+  /**
+   * Loads every sound member of a game. Each sound is fetched as Ogg Opus (about a fifth of
+   * the WAV size) and falls back to the original WAV when the browser cannot decode Opus.
+   * `onProgress` is called once per sound, loaded or not. Sounds stay cached per game.
+   */
+  public async loadGameSounds(
+    gameId: GameId,
+    manifest: GameManifest,
+    onProgress?: (done: number, total: number) => void
+  ): Promise<void> {
     this.stopAll();
-    this.buffers.clear();
+    const cached = this.soundsByGame.get(gameId);
+    if (cached) {
+      this.buffers = cached;
+      return;
+    }
     const ctx = this.ensureContext();
+    this.buffers = new Map();
     if (!ctx) return;
+    const buffers = this.buffers;
 
     const base = `${import.meta.env.BASE_URL}assets/${gameId}`;
-    const tasks: Promise<void>[] = [];
-    for (const m of manifest.members) {
-      if (m.type === 6 && m.file) {
-        const loop = Boolean(m.sound?.loop);
-        tasks.push(
-          fetch(`${base}/${m.file}`)
-            .then((r) => {
-              if (!r.ok) throw new Error(`HTTP ${r.status}`);
-              return r.arrayBuffer();
-            })
-            .then((ab) => ctx.decodeAudioData(ab))
-            .then((buf) => {
-              this.registerBuffer(m.member, m.name, buf, loop);
-            })
-            .catch(() => {})
-        );
-      }
-    }
-    await Promise.all(tasks);
+    const members = manifest.members.filter((m) => m.type === 6 && m.file);
+    let done = 0;
+    onProgress?.(0, members.length);
+    await Promise.all(
+      members.map((m) =>
+        this.fetchSound(ctx, `${base}/${m.file!}`)
+          .then((buf) => {
+            buffers.set(m.member, { member: m.member, name: m.name, buffer: buf, loop: Boolean(m.sound?.loop) });
+          })
+          .catch(() => {})
+          .finally(() => onProgress?.(++done, members.length))
+      )
+    );
+    // Keep the set only when complete, so a sound lost to a network error is retried next time.
+    if (buffers.size === members.length) this.soundsByGame.set(gameId, buffers);
   }
 
-
+  private async fetchSound(ctx: AudioContextLike, wavUrl: string): Promise<AudioBuffer> {
+    const opusUrl = wavUrl.replace(/\.wav$/i, '.opus');
+    if (this.opusUsable && opusUrl !== wavUrl) {
+      try {
+        return await ctx.decodeAudioData(await fetchBytes(opusUrl));
+      } catch {
+        // Old Safari reports Ogg Opus as unsupported only when decoding: use WAV from now on.
+        this.opusUsable = false;
+      }
+    }
+    return ctx.decodeAudioData(await fetchBytes(wavUrl));
+  }
 
   private getOrCreateChannel(channel: number): ChannelState | null {
     const ctx = this.ensureContext();
@@ -275,5 +299,21 @@ export class SoundEngine {
       void this.ctx.close();
       this.ctx = null;
     }
+  }
+}
+
+async function fetchBytes(url: string): Promise<ArrayBuffer> {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`HTTP ${r.status}: ${url}`);
+  return r.arrayBuffer();
+}
+
+/** True unless the browser says outright that it cannot play Ogg Opus. */
+function canPlayOpus(): boolean {
+  if (typeof document === 'undefined') return true;
+  try {
+    return document.createElement('audio').canPlayType('audio/ogg; codecs="opus"') !== '';
+  } catch {
+    return true;
   }
 }

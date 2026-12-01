@@ -147,7 +147,10 @@ Pre-extracted assets already live in [`extracted/`](extracted). To regenerate `m
 ```bash
 pip install pillow
 python scripts/extract_dir_assets.py
+python scripts/encode_sounds.py   # needs ffmpeg with libopus
 ```
+
+The game downloads each sound as Ogg Opus (48 kbit/s, about 1 MB per game instead of about 5 MB of WAV) and falls back to the WAV next to it when the browser cannot decode Opus (Safari before 18.4). Decoded Opus sounds keep the exact sample count of the WAVs, so looping sounds still loop seamlessly. A loading bar over the stage shows bitmaps, HD bitmaps and sounds downloading side by side.
 
 ---
 
@@ -163,6 +166,7 @@ rescueblade-recomp/
 │   └── bermuda/
 ├── scripts/
 │   ├── extract_dir_assets.py  # RIFX/.dir asset & score extractor (Python + Pillow)
+│   ├── encode_sounds.py       # WAV -> Ogg Opus copies of the extracted sounds (ffmpeg)
 │   └── test_extract_dir_assets.py
 ├── tools/
 │   └── projectorrays-0.2.0.exe  # Shockwave/Director decompiler used for script dumps
